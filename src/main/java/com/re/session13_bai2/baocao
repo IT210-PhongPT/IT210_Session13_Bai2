@@ -1,0 +1,131 @@
+================================================================
+BÁO CÁO PHÂN TÍCH – MEDICINE ENTITY (Bài tập 2)
+Hệ thống: Quản lý Nhà Thuốc (Pharmacy Management System)
+================================================================
+
+I. BỐI CẢNH
+----------------------------------------------------------------
+Thực tập sinh tạo Entity Medicine để lưu mã thuốc, tên thuốc,
+đơn vị tính. Khi chạy, Hibernate ném lỗi:
+
+  "No identifier specified for entity: com.pharmacy.entity.Medicine"
+
+Ngoài ra, bảng sinh ra trong DB có tên "Medicine" (viết hoa, số ít)
+trong khi quy định bệnh viện yêu cầu "medicines" (chữ thường, số nhiều).
+
+
+II. PHÂN TÍCH LỖI 1 – Thiếu @Id
+----------------------------------------------------------------
+Thông báo lỗi: "No identifier specified for entity"
+
+NGUYÊN NHÂN GỐC RỄ:
+  Hibernate là ORM framework ánh xạ Object (Java) ↔ Row (Database).
+  Để thực hiện ánh xạ này chính xác, Hibernate cần một trường định
+  danh duy nhất – chính là Primary Key – được đánh dấu bằng @Id.
+
+  Thiếu @Id vi phạm đặc tả JPA (Jakarta Persistence API), vốn quy
+  định mọi @Entity class BẮT BUỘC phải có ít nhất một @Id field.
+  Hibernate kiểm tra điều này ngay lúc build SessionFactory, trước
+  khi bất kỳ kết nối DB nào được mở.
+
+BA MỤC ĐÍCH CỐT LÕI CỦA @Id:
+
+  1. ĐỊNH DANH TRONG SESSION CACHE (First-Level Cache)
+     Hibernate lưu object vào cache theo cấu trúc:
+       Map<EntityKey, Object>
+     Trong đó EntityKey = (Class, id value).
+     Không có @Id → không tạo được EntityKey → không cache được
+     → exception ngay khi khởi động, chưa cần query gì.
+
+  2. SINH ĐÚNG CÂU SQL CHO CRUD
+     Hibernate cần id để đặt điều kiện WHERE:
+       UPDATE medicines SET name = ? WHERE id = ?
+       DELETE FROM medicines WHERE id = ?
+       SELECT * FROM medicines WHERE id = ?
+     Không có @Id → Hibernate không biết lọc theo cột nào → không
+     thể sinh WHERE clause → không thể thực thi CRUD.
+
+  3. QUẢN LÝ VÒNG ĐỜI ENTITY (Entity Lifecycle)
+     Hibernate phân biệt 3 trạng thái của object:
+       - Transient  : chưa liên kết với DB (id = null)
+       - Persistent : đang được Hibernate theo dõi (id có giá trị)
+       - Detached   : đã tách khỏi Session (id có giá trị)
+     Không có @Id → Hibernate không phân biệt được trạng thái
+     → không theo dõi thay đổi → không biết khi nào cần flush xuống DB.
+
+KẾT LUẬN LỖI 1:
+  @Id là bắt buộc theo đặc tả JPA. Hibernate ném exception tại
+  thời điểm build SessionFactory (startup), không phải runtime,
+  nên ứng dụng sẽ không khởi động được chừng nào còn thiếu @Id.
+
+
+III. PHÂN TÍCH LỖI 2 – Tên bảng sai quy định
+----------------------------------------------------------------
+Triệu chứng: Bảng trong DB có tên "Medicine" thay vì "medicines"
+
+NGUYÊN NHÂN:
+  Khi không khai báo @Table, Hibernate dùng tên Class Java làm
+  tên bảng theo mặc định. Class tên "Medicine" → bảng tên "Medicine".
+  Điều này sai 2 quy tắc đặt tên của bệnh viện:
+    - Viết hoa chữ đầu  → phải là chữ thường hoàn toàn
+    - Số ít (Medicine)  → phải là số nhiều (medicines)
+
+GIẢI PHÁP – Annotation @Table:
+  @Table cho phép khai báo tường minh tên bảng DB, hoàn toàn độc
+  lập với tên Class Java. Cú pháp:
+
+    @Entity
+    @Table(name = "medicines")
+    public class Medicine { ... }
+
+  Hibernate sẽ dùng "medicines" cho mọi câu SQL sinh ra:
+    CREATE TABLE medicines (...)
+    INSERT INTO medicines (...)
+    SELECT * FROM medicines WHERE ...
+
+TƯƠNG TỰ VỚI CỘT – Annotation @Column:
+  Nếu tên field Java khác tên cột DB, dùng @Column(name = "..."):
+    @Column(name = "medicine_name")
+    private String name;
+  → Field Java "name", cột DB "medicine_name"
+
+
+IV. TỔNG HỢP – SO SÁNH TRƯỚC VÀ SAU KHI SỬA
+----------------------------------------------------------------
+
+  Vấn đề               | Code lỗi          | Code đúng
+  ---------------------|-------------------|--------------------
+  Khai báo @Id         | Thiếu hoàn toàn   | @Id trên field id
+  ---------------------|-------------------|--------------------
+  Tự tăng id           | Thiếu             | @GeneratedValue
+                       |                   | (IDENTITY)
+  ---------------------|-------------------|--------------------
+  Tên bảng DB          | "Medicine" (mặc   | @Table(name =
+                       | định theo Class)  | "medicines")
+  ---------------------|-------------------|--------------------
+  Ràng buộc cột        | Không có          | @Column(nullable,
+                       |                   | length)
+  ---------------------|-------------------|--------------------
+  No-arg constructor   | Không có          | Bắt buộc thêm vào
+  ---------------------|-------------------|--------------------
+  Kết quả khi chạy     | Crash lúc startup | Bảng medicines tự
+                       |                   | sinh, CRUD hoạt động
+
+
+V. KẾT LUẬN
+----------------------------------------------------------------
+Hai lỗi trong code thực tập sinh:
+
+  1. Thiếu @Id        → Vi phạm đặc tả JPA, Hibernate crash ngay
+                        lúc build SessionFactory khi khởi động.
+
+  2. Thiếu @Table     → Tên bảng DB dùng mặc định theo tên Class,
+                        không theo quy chuẩn đặt tên của bệnh viện.
+
+Ngoài ra cần bổ sung:
+  - @GeneratedValue   → Để DB tự tăng id (AUTO_INCREMENT)
+  - @Column           → Ràng buộc dữ liệu (nullable, length)
+  - No-arg constructor → Hibernate cần để khởi tạo object khi
+                         load từ DB (yêu cầu của đặc tả JPA)
+
+================================================================
